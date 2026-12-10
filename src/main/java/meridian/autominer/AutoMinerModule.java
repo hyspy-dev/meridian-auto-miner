@@ -20,17 +20,22 @@ import meridian.core.api.World;
  * with the game's selection tool (put in the first slot from here), or the blocks of a kind around
  * the player. What to dig is decided here ({@link AutoMiner}); getting at each block and breaking
  * it is core's {@link Worker}. In the proxy's window: the Mine section - what to dig, a shovel for
- * soil, when the drops are picked up, a chest to unload into. On the command channel:
- * {@code mine <conn> box <x y z x y z> | selection | blocks <name> [count] | cancel}, and
+ * soil, when the drops are picked up, a chest to unload into, and which blocks: the Mine list (empty:
+ * every block of the selection) less the Ignore list, ids with {@code *} for any run of characters
+ * ({@link BlockFilter}). On the command channel:
+ * {@code mine <conn> box <x y z x y z> | selection | blocks [<ids>] [count] | cancel}, and
  * {@code mine <conn> set shovel on|off | pickup none|end|every <n> | unload off|nearest|chest <x y z>
- * | disconnect on|off | cover on|off} - {@code disconnect}: out of the server once a job has ended
- * by itself; {@code cover}: a selection's floor covered with rubble as it is dug, so nothing spawns on it.
+ * | disconnect on|off | cover on|off | mine <ids> | ignore <ids> | through on|off} - {@code disconnect}:
+ * out of the server once a job has ended by itself; {@code cover}: a selection's floor covered with
+ * rubble as it is dug, so nothing spawns on it; {@code through}: other blocks broken to get at the
+ * listed ones (ignored ones never).
  */
 public class AutoMinerModule implements ProxyModule {
 
-    private static final String USAGE = "box <x y z x y z> | selection | blocks <name> [count, -1 no end] | cancel"
+    private static final String USAGE = "box <x y z x y z> | selection | blocks [<ids,...>] [count, -1 no end] | cancel"
             + " | set shovel on|off | set pickup none|end|every <n>|all | set unload off|nearest|chest <x y z>"
-            + " | set disconnect on|off | set cover on|off";
+            + " | set disconnect on|off | set cover on|off | set mine <ids,...|-> | set ignore <ids,...|->"
+            + " | set through on|off";
 
     /** When the drops are picked up, as the panel offers it. */
     enum PickUpChoice {
@@ -75,8 +80,8 @@ public class AutoMinerModule implements ProxyModule {
 
     /** What the Mine button digs. */
     enum MineMode {
-        SELECTION("The selection"),
-        BLOCKS("Blocks by name");
+        SELECTION("The listed blocks in the selection"),
+        BLOCKS("The listed blocks around");
 
         private final String label;
 
@@ -91,7 +96,11 @@ public class AutoMinerModule implements ProxyModule {
     }
 
     private volatile MineMode mode = MineMode.SELECTION;
-    private volatile String name = "Ore_Copper";
+    /** Blocks to dig (empty: every block of the selection), and blocks never broken. */
+    private volatile List<String> mineList = List.of();
+    private volatile List<String> ignoreList = List.of();
+    /** Other blocks broken to get at the listed ones. */
+    private volatile boolean through = true;
     /** How many blocks of the kind to dig; -1, as long as there are any. */
     private volatile int count = -1;
     private volatile boolean showTarget = true;
@@ -159,9 +168,10 @@ public class AutoMinerModule implements ProxyModule {
                     .liveText("Selection", () -> describe(selection.current().orElse(null), kept));
         }
         spec.string("mineKept", "Kept selection (x y z  x y z)", "", v -> kept = box(v), keptSetting);
-        spec.enum_("mineMode", "What to mine", MineMode.class, MineMode.SELECTION, v -> mode = v)
-                .string("mineName", "Blocks (a part of the name)", name, v -> name = v == null ? "" : v.trim())
-                .int_("mineCount", "How many to dig (-1: no end)", -1, 100000, count, v -> count = v)
+        spec.enum_("mineMode", "What to mine", MineMode.class, MineMode.SELECTION, v -> mode = v);
+        lists(spec, world);
+        spec.bool("mineThrough", "Dig other blocks to get at these", through, v -> through = v)
+                .int_("mineCount", "How many to dig around (-1: no end)", -1, 100000, count, v -> count = v)
                 .bool("mineShovel", "Shovel for dirt, gravel and sand", shovel, v -> shovel = v)
                 .bool("mineRepair", "Repair a broken tool with a kit it carries", repair, v -> repair = v)
                 .bool("mineCover", "Cover with rubble to prevent spawn", cover, v -> cover = v)
@@ -198,7 +208,7 @@ public class AutoMinerModule implements ProxyModule {
                 .liveText("Mining", () -> note.isEmpty() ? miner.status() : note);
         // Kept across restarts, every choice of the panel: saved values come back through the same
         // setters at the start.
-        spec.persistent("mineMode", "mineName", "mineCount", "mineShovel", "minePickUp", "minePickUpEvery",
+        spec.persistent("mineMode", "mineList", "mineIgnore", "mineThrough", "mineCount", "mineShovel", "minePickUp", "minePickUpEvery",
                 "mineUnload", "mineShowTarget", "mineRepair", "mineDrill", "mineKept", "mineChest", "mineChestRadius",
                 "mineDisconnect", "mineCover");
         if (selection != null) {
@@ -206,6 +216,44 @@ public class AutoMinerModule implements ProxyModule {
         }
         ctx.registerSettings(spec.build());
         ctx.getLogger().info("meridian-auto-miner enabled{}", kept == null ? "" : " - selection kept: " + kept);
+    }
+
+    /**
+     * The Mine and Ignore lists: a row clicked fills the field, Add and Remove change the list, and
+     * the field fills from the item in the hand or the block looked at. A proxy too old for such a
+     * list gets a box of lines.
+     */
+    private void lists(SettingsSpec.Builder spec, World world) {
+        try {
+            meridian.api.settings.SettingNode.ItemList.Filler hand = new meridian.api.settings.SettingNode.ItemList.Filler(
+                    "From hand", () -> world.player().map(meridian.core.api.Player::heldItem).orElse(null));
+            meridian.api.settings.SettingNode.ItemList.Filler look = new meridian.api.settings.SettingNode.ItemList.Filler(
+                    "Looked at", () -> lookedAt(world));
+            spec.itemList("mineList", "Mine (empty: every block of the selection; * for any run of letters)",
+                            mineList, v -> mineList = List.copyOf(v), hand, look)
+                    .itemList("mineIgnore", "Ignore - never broken", ignoreList, v -> ignoreList = List.copyOf(v),
+                            hand, look);
+        } catch (LinkageError olderProxy) {
+            spec.stringList("mineList", "Mine, one id a line (empty: every block of the selection)", mineList,
+                            v -> mineList = List.copyOf(v))
+                    .stringList("mineIgnore", "Ignore - never broken, one id a line", ignoreList,
+                            v -> ignoreList = List.copyOf(v));
+        }
+    }
+
+    /** The id of the block the player looks at, its state's part taken off; {@code null} for none. */
+    private static String lookedAt(World world) {
+        meridian.core.api.Player p = world.player().orElse(null);
+        meridian.core.api.BlockPos at = p == null ? null : p.lookedAtBlock().orElse(null);
+        if (at == null) {
+            return null;
+        }
+        meridian.core.api.Block b = world.blockAt(at.x(), at.y(), at.z());
+        return b == null || b.isAir() ? null : BlockFilter.id(b.type());
+    }
+
+    private BlockFilter filter() {
+        return new BlockFilter(mineList, ignoreList, through);
     }
 
     /** How a job goes, as the panel (or the command channel) set it. */
@@ -221,7 +269,7 @@ public class AutoMinerModule implements ProxyModule {
             return;
         }
         if (mode == MineMode.BLOCKS) {
-            miner.mine(name, count, options());
+            miner.mine(filter(), count, options());
             return;
         }
         BlockBox box = box(selection);
@@ -235,7 +283,7 @@ public class AutoMinerModule implements ProxyModule {
             note = "No selection - tick the selection tool, then drag a box with it in the game.";
             return;
         }
-        miner.mine(box, options());
+        miner.mine(box, filter(), options());
     }
 
     private static BlockBox box(BuilderSelection selection) {
@@ -308,6 +356,9 @@ public class AutoMinerModule implements ProxyModule {
             case "repair" -> repair = value.equals("on") || value.equals("true");
             case "drill" -> drill = value.equals("on") || value.equals("true");
             case "cover" -> cover = value.equals("on") || value.equals("true");
+            case "through" -> through = value.equals("on") || value.equals("true");
+            case "mine" -> mineList = ids(args);
+            case "ignore" -> ignoreList = ids(args);
             case "disconnect" -> {
                 disconnect = value.equals("on") || value.equals("true");
                 miner.leaveWhenDone(disconnect);
@@ -347,7 +398,21 @@ public class AutoMinerModule implements ProxyModule {
         out.put("chest", chest);
         out.put("disconnect", disconnect);
         out.put("cover", cover);
+        out.put("mine", mineList);
+        out.put("ignore", ignoreList);
+        out.put("through", through);
         return CompletableFuture.completedFuture(out);
+    }
+
+    /** The ids after {@code set mine|ignore}, as given (case kept); {@code -} for none. */
+    private static List<String> ids(List<String> args) {
+        List<String> out = new java.util.ArrayList<>();
+        for (int i = 2; i < args.size(); i++) {
+            if (!args.get(i).equals("-")) {
+                out.addAll(BlockFilter.parse(args.get(i)));
+            }
+        }
+        return List.copyOf(out);
     }
 
     /** {@code box <x y z x y z> | selection | blocks <name> [count] | cancel | set ...}. */
@@ -369,21 +434,28 @@ public class AutoMinerModule implements ProxyModule {
                 for (int i = 0; i < 6; i++) {
                     v[i] = Integer.parseInt(args.get(1 + i));
                 }
-                yield miner.mine(BlockBox.of(v[0], v[1], v[2], v[3], v[4], v[5]), options());
+                yield miner.mine(BlockBox.of(v[0], v[1], v[2], v[3], v[4], v[5]), filter(), options());
             }
             case "selection" -> {
                 BlockBox box = box(selection);
                 if (box == null) {
                     throw new IllegalStateException("no selection");
                 }
-                yield miner.mine(box, options());
+                yield miner.mine(box, filter(), options());
             }
             case "blocks" -> {
-                if (args.size() < 2) {
-                    throw new IllegalArgumentException(USAGE);
+                // blocks [<ids>] [count]: the ids given, else the Mine list.
+                BlockFilter f = filter();
+                int n = -1;
+                int at = 1;
+                if (args.size() > at && !args.get(at).matches("-?\\d+")) {
+                    f = new BlockFilter(BlockFilter.parse(args.get(at)), ignoreList, through);
+                    at++;
                 }
-                int n = args.size() > 2 ? Integer.parseInt(args.get(2)) : -1;
-                yield miner.mine(args.get(1), n, options());
+                if (args.size() > at) {
+                    n = Integer.parseInt(args.get(at));
+                }
+                yield miner.mine(f, n, options());
             }
             default -> throw new IllegalArgumentException(USAGE);
         };

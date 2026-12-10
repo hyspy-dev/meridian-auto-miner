@@ -256,22 +256,33 @@ final class AutoMiner {
 
     /** Digs out the box, inside itself only, by its {@link #plan}. */
     CompletableFuture<Result> mine(BlockBox box, Options options) {
-        return start(new Job(job.incrementAndGet(), box, null, null, 0, 0, null, options));
+        return mine(box, BlockFilter.ANY, options);
     }
 
     /**
-     * Digs {@code count} blocks whose name holds {@code name} - with {@code count} under 1, as long
-     * as there are any - each looked for round where the body is then ({@link #SEARCH}), the one
-     * cheapest to go on to first.
+     * Digs the blocks of the box the filter is for, inside the box only, by its {@link #plan}; the
+     * others are broken only to get at those, and only where the filter lets them be.
      */
-    CompletableFuture<Result> mine(String name, int count, Options options) {
-        if (name == null || name.isBlank()) {
-            status = "Say which blocks: a part of their name, like Ore_Copper.";
+    CompletableFuture<Result> mine(BlockBox box, BlockFilter filter, Options options) {
+        BlockFilter f = filter == null ? BlockFilter.ANY : filter;
+        Predicate<BlockView> type = f.everything() ? null : f.target();
+        return start(new Job(job.incrementAndGet(), box, f.everything() ? null : f.describe(), type, 0, 0, null,
+                options, f));
+    }
+
+    /**
+     * Digs {@code count} blocks the filter is for - with {@code count} under 1, as long as there are
+     * any - each looked for round where the body is then ({@link #SEARCH}), the one cheapest to go on
+     * to first.
+     */
+    CompletableFuture<Result> mine(BlockFilter filter, int count, Options options) {
+        if (filter == null || filter.mine().isEmpty()) {
+            status = "Say which blocks: add them to the Mine list - an id like Ore_Copper_Stone, or Ore_Copper_*.";
             return CompletableFuture.completedFuture(new Result(Status.NOTHING, 0, 0, 0, 0, 0));
         }
         Vec3 from = movement.position();
-        Predicate<BlockView> type = t -> t.name() != null && t.name().contains(name);
-        return start(new Job(job.incrementAndGet(), null, name, type, count < 1 ? -1 : count, SEARCH, from, options));
+        return start(new Job(job.incrementAndGet(), null, filter.describe(), filter.target(), count < 1 ? -1 : count,
+                SEARCH, from, options, filter));
     }
 
     /** Ends the job under way; completes once it has ended and given the body back. */
@@ -366,6 +377,10 @@ final class AutoMiner {
         final double radius;
         final Vec3 from;
         final Options options;
+        /** Which blocks the job is for, and which it may break to get at them. */
+        final BlockFilter filter;
+        /** What the worker may break on the way to a block: the box's, the filter's. */
+        Worker.Access access;
         /** What the player held when it started, by item - the rest is what the job dug. */
         Map<String, Integer> start = Map.of();
         int unloaded;
@@ -434,8 +449,9 @@ final class AutoMiner {
         boolean sUp;
 
         Job(int id, BlockBox box, String name, Predicate<BlockView> type, int count, double radius, Vec3 from,
-            Options options) {
+            Options options, BlockFilter filter) {
             this.options = options == null ? Options.DEFAULT : options;
+            this.filter = filter == null ? BlockFilter.ANY : filter;
             this.id = id;
             this.box = box;
             this.name = name;
@@ -472,7 +488,8 @@ final class AutoMiner {
                     }
                 }
             }
-            Worker.Access access = j.box != null ? Worker.Access.inside(j.box) : Worker.Access.ANY;
+            Worker.Access access = access(j);
+            j.access = access;
             Worker.Tools tools = j.options.tools();
             while (j.live()) {
                 if (j.teleported && !retake(j, wheel)) {
@@ -956,7 +973,8 @@ final class AutoMiner {
                         continue;
                     }
                     double d = distance(eye, p);
-                    if (d < besideD && worker.digsFromHere(p, Worker.Access.ANY, j.options.tools())) {
+                    if (d < besideD && worker.digsFromHere(p, j.access == null ? Worker.Access.ANY : j.access,
+                            j.options.tools())) {
                         besideD = d;
                         beside = b;
                     }
@@ -1401,8 +1419,34 @@ final class AutoMiner {
             return null;
         }
         Block b = world.blockAt(x, y, z);
-        return b.isAir() || (covers(j) && rubble(b)) ? null : b;
+        if (b.isAir() || (covers(j) && rubble(b))) {
+            return null;
+        }
+        return j.type == null || j.type.test(b.type()) ? b : null;
     }
+
+    /**
+     * What the worker may break on the way to a block: inside the box only for a box's job; never
+     * an ignored block; with "dig through" off, nothing but the job's own blocks. A core from before
+     * the worker took such a rule breaks what is in the way, as it did.
+     */
+    private Worker.Access access(Job j) {
+        Worker.Access base = j.box != null ? Worker.Access.inside(j.box) : Worker.Access.ANY;
+        if (j.filter.everything() && j.filter.through()) {
+            return base;            // the whole box is the job's: what is in the way goes anyway
+        }
+        try {
+            return base.breaking(j.filter.mayBreak());
+        } catch (LinkageError olderCore) {
+            if (!warnedOldCore) {
+                warnedOldCore = true;
+                log.warn("auto-miner: this core breaks whatever is in the way - Ignore and 'dig through' need a newer core");
+            }
+            return base;
+        }
+    }
+
+    private volatile boolean warnedOldCore;
 
     // ------------------------------------------------------------------
     // The floor covered with rubble

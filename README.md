@@ -12,8 +12,21 @@ is still named `meridian-navigation`: the navigation it once held is core's now.
 - **Selection tool in slot 1** puts the game's own selection tool in the first hotbar slot. This
   needs core's `BuilderSelection`, on 0.6 and later. The **Selection** line shows the box dragged
   with it.
+- **Mine** and **Ignore**: which blocks. Each is a list edited a row at a time.
+  - A row clicked puts it in the field. **Add** puts the field's text in as a row, and **Remove**
+    takes out the row the field holds.
+  - **From hand** fills the field with the id of the item in the hand. **Looked at** fills it with
+    the id of the block the player looks at.
+  - An entry is a block id, matched whole (`Ore_Copper_Stone`). In it, `*` stands for any run of
+    letters: `Ore_Copper_*` is every copper ore, `*_Ore_*` and `Ore_*` work the same way. Case
+    does not matter. A block in one of its states counts as its block's id.
+  - **Mine** empty: every block of the selection, as before.
+  - **Ignore**: never broken - not dug, and not broken to get at another block. A listed block
+    walled in by ignored ones is left.
+- **Dig other blocks to get at these**, on by default. Off, only the listed blocks are broken: one
+  walled in by other blocks is left, and no way is cut to it.
 - **What to mine**:
-  - **The selection.** The box is dug out from inside itself only, by a plan made at the start:
+  - **The listed blocks in the selection.** The box is dug out from inside itself only, by a plan made at the start:
     bands 2 blocks high from the top; in each, rows dug as a front - first the row along the side
     the body comes from, then the one behind it, each row the other way (a snake), from the corner
     nearest the body; in each column its top, then the block under it, then the next column. The
@@ -21,8 +34,10 @@ is still named `meridian-navigation`: the navigation it once held is core's now.
     broken last; a new row is begun at the end of what is left of it nearer that block - a row half
     dug already is not walked to its far end. The selection is kept in the module's data folder
     (`selection.txt`): with none dragged this session, **Mine** digs the one from before.
-  - **Blocks by name.** *How many to dig* blocks whose name holds the text (`Ore_Copper`); -1, the
-    default, digs on as long as there are any. Each is looked for round where the body is then,
+    With a Mine list, only those blocks of the box are dug; the others go only where one is in the way,
+    and only with **Dig other blocks** on.
+  - **The listed blocks around.** *How many to dig* blocks of the Mine list (it may not be empty);
+    -1, the default, digs on as long as there are any. Each is looked for round where the body is then,
     48 blocks about: about what the game has loaded. A way the body's height is broken to a block in
     the rock, so its drop can be walked to.
 - **Shovel for dirt, gravel and sand**, on by default. Soil is dug with a shovel when the hotbar
@@ -69,7 +84,7 @@ is still named `meridian-navigation`: the navigation it once held is core's now.
   leaves by itself. The tick is asked at the job's end: set while it digs, it holds for that job.
 - **Mine** and **Stop**. The **Mining** line says how it goes.
 
-Blocks by name go the way a player digs, block by block: of the blocks of the kind, the one
+The listed blocks around go the way a player digs, block by block: of the blocks of the kind, the one
 cheapest to go on to. That is its distance from the eyes, plus 5 blocks
 for each radian the head turns to it from the block broken last, less 1.5 for a block beside it. So
 the block behind one just broken comes next, and the head goes round once, not back and forth.
@@ -94,13 +109,17 @@ A game's player's body is held for the whole job. These end it:
 ```
 mine <conn> box <x y z x y z>                  -> {status, broken, dug, skipped, picked, left, unloaded}
 mine <conn> selection                          -> the same, for the box dragged with the selection tool
-mine <conn> blocks <name> [count]              -> count -1 (the default): as long as there are any
+mine <conn> blocks [<ids,...>] [count]         -> the ids given, else the Mine list; count -1 (the
+                                                  default): as long as there are any
 mine <conn> cancel
 mine <conn> set shovel on|off
 mine <conn> set pickup none|end|every <n>|all
 mine <conn> set unload off|nearest|chest <x y z>
 mine <conn> set disconnect on|off              -> out of the server once a job has ended by itself
 mine <conn> set cover on|off                   -> the floor covered with rubble as it is dug
+mine <conn> set mine <ids,...|->               -> the Mine list (- for none: every block of a box)
+mine <conn> set ignore <ids,...|->             -> the Ignore list
+mine <conn> set through on|off                 -> other blocks broken to get at the listed ones
 ```
 
 ## Not yet
